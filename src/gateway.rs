@@ -193,8 +193,8 @@ async fn connect(
     }
 }
 
-pub async fn run(api: Api) -> Result<()> {
-    let api = Arc::new(api);
+pub async fn run(api: impl Into<Arc<Api>>) -> Result<()> {
+    let api = api.into();
     let (replies, mut queue) = mpsc::channel(64);
     let sender = Arc::clone(&api);
     tokio::spawn(async move {

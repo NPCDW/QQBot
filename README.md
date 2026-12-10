@@ -19,7 +19,7 @@
 
 ## 启动
 
-1. 在 [QQ 开放平台](https://bot.q.qq.com/open) 创建机器人，确保机器人可使用 **WebSocket**、单聊和群聊 @ 消息事件，并有对应的发消息权限。开发测试时，在平台配置允许的测试账号和测试群，再将机器人添加到会话。此项目不提供 Webhook 地址，也不需要开放入站端口。
+1. 在 [QQ 开放平台](https://bot.q.qq.com/open) 创建机器人，确保机器人可使用 **WebSocket**、单聊和群聊 @ 消息事件，并有对应的发消息权限。开发测试时，在平台配置允许的测试账号和测试群，再将机器人添加到会话。接收 QQ 事件只用出站 WebSocket，无需在 QQ 开放平台配置回调地址。
 2. 在本机 Bash 中设置 AppID 和 AppSecret（不要使用旧版 Bot Token）：
 
    ```bash
@@ -32,14 +32,38 @@
 
    ```bash
    # 本机运行（Rust 1.90+）
-   cargo run --locked --release --manifest-path src-api/Cargo.toml
+   cargo run --locked --release --manifest-path Cargo.toml
 
    # 或者使用 Docker
    docker compose up --build -d
    docker compose logs -f QQBot
    ```
 
-   Compose 也可从本机仓库根目录的 `.env` 读取这两个变量；直接用 Cargo 运行时请先 `export`。不要提交、分享或把含密钥的 `.env` 构建进镜像。
+   Compose 也可从本机仓库根目录的 `.env` 读取配置；直接用 Cargo 运行时请先 `export`。不要提交、分享或把含密钥的 `.env` 构建进镜像。
+
+## 通过 Webhook 发消息
+
+在启动前设置 `QQBOT_WEBHOOK_TOKEN` 即可启用发信接口；未设置或留空时，程序不监听 HTTP 端口。请为服务端和调用方配置同一份随机 token（可用 `openssl rand -hex 32` 生成一次并保存），不要复用 QQ 的 AppSecret。两个接口都要求 `Authorization: Bearer <QQBOT_WEBHOOK_TOKEN>`，这个请求头只用于本地鉴权，不会转发给 QQ。
+
+本机默认监听 `127.0.0.1:8080`，可通过 `QQBOT_WEBHOOK_BIND` 修改。Compose 在容器内监听 `0.0.0.0:8080`，默认只将端口发布到宿主机 `127.0.0.1:8080`；要更换宿主机地址或端口，可设置 `QQBOT_WEBHOOK_PUBLISH`（例如 `127.0.0.1:9000`）。跨主机调用时请通过 HTTPS 反向代理，不要明文传输 token。
+
+以下示例中，将 `USER_OPENID` 和 `GROUP_OPENID` 设为对应的用户和群组 OpenID（群组目标不是成员 OpenID）：
+
+```bash
+# 发给用户
+curl -i -X POST "http://127.0.0.1:8080/v2/users/${USER_OPENID}/messages" \
+  -H "Authorization: Bearer ${QQBOT_WEBHOOK_TOKEN}" \
+  -H 'Content-Type: application/json' \
+  --data-binary '{"msg_type":0,"content":"你好"}'
+
+# 发给群组
+curl -i -X POST "http://127.0.0.1:8080/v2/groups/${GROUP_OPENID}/messages" \
+  -H "Authorization: Bearer ${QQBOT_WEBHOOK_TOKEN}" \
+  -H 'Content-Type: application/json' \
+  --data-binary '{"msg_type":0,"content":"大家好"}'
+```
+
+程序原样转发请求体，不检查 JSON，也不补写 `msg_id` 或 `msg_seq`。如需被动回复，请在正文中自行提供 QQ 要求的字段。请求体上限为 2 MiB，未指定 `Content-Type` 时默认按 `application/json` 发送。调用方会收到 QQ 的最终 HTTP 状态码、响应正文及其 `Content-Type`；是否允许主动发信由 QQ 决定。未通过本地鉴权返回 `401`，不会向 QQ 发请求；无法取得 QQ 凭据或连不上上游时返回 `502`。
 
 ## 收信日志
 
@@ -59,14 +83,14 @@
 - 无需 QQ 凭据即可运行本地测试（模拟 HTTP 和 WebSocket，不连接 QQ）：
 
   ```bash
-  cargo test --locked --manifest-path src-api/Cargo.toml
+  cargo test --locked --manifest-path Cargo.toml
   ```
 
 ## 协议参考
 
 WebSocket 会话流程参考 `tencent-connect/bot-node-sdk`；鉴权、单聊与群聊消息使用 QQ 开放平台 v2 协议。
 
-程序从 `https://api.bot.qq.com/app/getAppAccessToken` 换取短期凭据，经 `GET /gateway/bot` 发现网关，只订阅 `GROUP_AND_C2C_EVENT`（`1 << 25`）。连接后按 Hello 指定的间隔发送心跳；掉线时使用 `session_id` 和最近的 `s` 恢复，失效时重新鉴权。每个回复携带原始消息 `msg_id` 和固定的 `msg_seq: 1`，不会因为事件重放而给同一条命令发送多条可见回复。
+程序从 `https://api.bot.qq.com/app/getAppAccessToken` 换取短期凭据，经 `GET /gateway/bot` 发现网关，只订阅 `GROUP_AND_C2C_EVENT`（`1 << 25`）。连接后按 Hello 指定的间隔发送心跳；掉线时使用 `session_id` 和最近的 `s` 恢复，失效时重新鉴权。每个 `/id` 或 `/id raw` 回复携带原始消息 `msg_id` 和固定的 `msg_seq: 1`，不会因为事件重放而给同一条命令发送多条可见回复。
 
 access_token 按需刷新：有效期为 7200 秒时，本地缓存从第 110 分钟起到期，下次请求或网关重连使用令牌时重新获取；空闲时不启动定时任务。QQ 在最后一分钟前可能仍返回同一令牌，此时保留原到期时间，在最后一分钟内再试，不会给旧令牌续期。取得剩余寿命不足十分钟的令牌时也按这个短期策略处理。并发请求共享一次刷新；HTTP 401 会清除被拒绝的令牌并最多重试一次。
 

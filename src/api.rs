@@ -88,7 +88,8 @@ impl Api {
     pub(crate) async fn gateway_url(&self) -> Result<String> {
         const OP: &str = "查询 gateway";
         let url = self.route(&["gateway", "bot"])?;
-        let (status, body) = self.authorized(OP, || self.http.get(url.clone())).await?;
+        let response = self.authorized(OP, self.http.get(url)).await?;
+        let (status, body) = checked_json(OP, response).await?;
         let gateway = body["url"]
             .as_str()
             .and_then(|s| endpoint_url(s, &["wss", "ws"]))
@@ -97,21 +98,25 @@ impl Api {
     }
 
     pub(crate) async fn send_reply(&self, reply: &Reply) -> Result<()> {
-        let (scope, id) = match &reply.target {
+        const OP: &str = "发送回复";
+        let request = self.message_request(&reply.target)?.json(&json!({
+            "msg_type": 0, "msg_id": reply.msg_id, "msg_seq": 1, "content": reply.content,
+        }));
+        let response = self.authorized(OP, request).await?;
+        checked_json(OP, response).await?;
+        Ok(())
+    }
+
+    pub(crate) fn message_request(&self, target: &Target) -> Result<RequestBuilder> {
+        let (scope, id) = match target {
             Target::User(id) => ("users", id.as_str()),
             Target::Group(id) => ("groups", id.as_str()),
         };
         ensure!(
             !id.trim().is_empty() && !matches!(id, "." | "..") && !id.chars().any(char::is_control),
-            "发送回复：无效的 OpenID"
+            "发送消息：无效的 OpenID"
         );
-        let url = self.route(&["v2", scope, id, "messages"])?;
-        let body = json!({
-            "msg_type": 0, "msg_id": reply.msg_id, "msg_seq": 1, "content": reply.content,
-        });
-        self.authorized("发送回复", || self.http.post(url.clone()).json(&body))
-            .await?;
-        Ok(())
+        Ok(self.http.post(self.route(&["v2", scope, id, "messages"])?))
     }
 
     fn route(&self, segments: &[&str]) -> Result<Url> {
@@ -123,18 +128,16 @@ impl Api {
         Ok(url)
     }
 
-    async fn authorized(
-        &self,
-        op: &str,
-        request: impl Fn() -> RequestBuilder,
-    ) -> Result<(u16, Value)> {
+    pub(crate) async fn authorized(&self, op: &str, request: RequestBuilder) -> Result<Response> {
         let mut retried = false;
         loop {
             let token = self.access_token().await?;
             let mut auth = HeaderValue::from_str(&format!("QQBot {token}"))
                 .map_err(|_| anyhow!("{op}: 无效的鉴权头"))?;
             auth.set_sensitive(true);
-            let req = request()
+            let req = request
+                .try_clone()
+                .with_context(|| format!("{op}: 无法重试请求体"))?
                 .header(AUTHORIZATION, auth)
                 .header("X-Union-Appid", self.app_id.as_str());
             let response = send(op, req).await?;
@@ -145,7 +148,7 @@ impl Api {
                     continue;
                 }
             }
-            return checked_json(op, response).await;
+            return Ok(response);
         }
     }
 }
