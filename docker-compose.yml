@@ -1,0 +1,8 @@
+services:
+  QQBot:
+    image: npcdw/QQBot:latest
+    container_name: QQBot
+    restart: unless-stopped
+    environment:
+      - LANG=C.UTF-8
+      - TZ=Asia/Shanghai
