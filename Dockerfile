@@ -1,9 +1,9 @@
 FROM rust:1.90-bookworm AS rust-build
 
 WORKDIR /build
-COPY src-api/Cargo.toml src-api/Cargo.lock ./
-COPY src-api/src ./src
-COPY src-api/tests ./tests
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+COPY tests ./tests
 RUN cargo test --locked && cargo build --locked --release
 
 FROM debian:bookworm-slim
