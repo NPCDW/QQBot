@@ -32,5 +32,5 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            npcdw/QQBot:${{ github.ref_name }}
-            npcdw/QQBot:latest
+            npcdw/qqbot:${{ github.ref_name }}
+            npcdw/qqbot:latest
